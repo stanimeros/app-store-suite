@@ -570,6 +570,14 @@ def compose_all(cfg: StudioConfig, lang: str, only_device: str | None = None) ->
     ios_n = 1
     skipped_shots: set[str] = set()
     overlays_by_shot = {shot.id: shot.overlays for shot in cfg.shots}
+    # Store listings show screenshots in file order, so number them in the
+    # config's `shots:` order (the hero shot first), not alphabetically.
+    # Raw files with no matching shot entry go last, alphabetically.
+    shot_index = {shot.id: n for n, shot in enumerate(cfg.shots)}
+
+    def shot_order(path: Path) -> tuple[int, str]:
+        return (shot_index.get(path.stem, len(shot_index)), path.stem)
+
     for device_key, device in devices.items():
         device_raw_dir = raw_root / device_key
         if not device_raw_dir.exists():
@@ -579,7 +587,7 @@ def compose_all(cfg: StudioConfig, lang: str, only_device: str | None = None) ->
         if device.kind == "android":
             android_dest_dirs = {c: android_images_dir / c for c in _android_categories(device_key)}
 
-        for i, raw_path in enumerate(sorted(device_raw_dir.glob("*.png")), start=1):
+        for i, raw_path in enumerate(sorted(device_raw_dir.glob("*.png"), key=shot_order), start=1):
             shot_id = raw_path.stem
             bg_image_path = backgrounds.resolve_background_path(cfg, shot_id)
             if bg_image_path is None:
