@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
 
-from .compose import _build_background, _font_for_text, _hex_to_rgb, _text_color
+from .compose import _build_background, _font_for_text, _hex_to_rgb, _luminance, _readable_text_color
 from .config import StudioConfig
 
 WIDTH, HEIGHT = 1024, 500
@@ -38,8 +38,50 @@ def _icon_with_transparency(icon_path: Path) -> Image.Image:
     rgb = icon.convert("RGB")
     ImageDraw.floodfill(rgb, (0, 0), (128, 0, 0), thresh=24)
     mask = rgb.split()[0].point(lambda r: 0 if r == 128 else 255)
-    icon.putalpha(mask)
+    icon.putalpha(_close_outline_gaps(mask))
     return icon
+
+
+def _dilate(mask: Image.Image, radius: int) -> Image.Image:
+    """Round dilation (a blur, then any coverage counts), unlike MaxFilter's square."""
+    return mask.filter(ImageFilter.GaussianBlur(radius / 2)).point(lambda v: 255 if v > 8 else 0)
+
+
+def _close_outline_gaps(mask: Image.Image) -> Image.Image:
+    """Keeps the fill of a line-art logo whose outline doesn't fully close (a
+    mountain drawn with open strokes at its base): the flood fill from the
+    corner leaks through those gaps and turns part of the inside transparent.
+    Bridges gaps up to ~1.2% of the icon's size, finds the outside of that
+    closed shape, shrinks it back by the same amount, and keeps everything not
+    outside. A badge with a closed edge comes out unchanged."""
+    radius = max(2, round(max(mask.size) * 0.012))
+    closed = _dilate(mask, radius).convert("RGB")
+    if closed.getpixel((0, 0))[0]:
+        return mask  # the shape reaches the corner; nothing to flood from
+    ImageDraw.floodfill(closed, (0, 0), (128, 0, 0), thresh=10)
+    outside = _dilate(closed.split()[0].point(lambda r: 255 if r == 128 else 0), radius)
+    inside = outside.point(lambda v: 255 - v)
+    return ImageChops.lighter(mask, inside).filter(ImageFilter.GaussianBlur(1))
+
+
+def brand_text_color(canvas: Image.Image, cfg: StudioConfig, icon: Image.Image | None,
+                     box: tuple[int, int, int, int]) -> tuple[int, int, int]:
+    """Text color for the region `box`: style.title_color when text_color_mode is
+    "exact" and it reads well there, otherwise the logo's own ink (or the
+    configured color for rounded icons) made readable against the region. So a
+    white brand color on a light AI sky turns into the logo's navy instead of
+    vanishing."""
+    left, top, right, bottom = box
+    region = canvas.crop((left, top, max(right, left + 1), max(bottom, top + 1)))
+    behind = tuple(round(c) for c in ImageStat.Stat(region).mean[:3])
+    configured = _hex_to_rgb(cfg.style.title_color)
+    if cfg.style.text_color_mode == "exact" and abs(_luminance(behind) - _luminance(configured)) > 110:
+        return configured
+    ink = configured
+    if icon is not None and cfg.app.icon_shape != "rounded":
+        mask = icon.split()[3].point(lambda a: 255 if a > 128 else 0)
+        ink = tuple(round(c) for c in ImageStat.Stat(icon.convert("RGB"), mask=mask).mean[:3])
+    return _readable_text_color(behind, ink)
 
 
 def _fit_single_line_font(
@@ -81,6 +123,8 @@ def generate_feature_graphic(
 
     icon_size = 220
     margin = 64
+    gap = 36
+    icon = None
     if cfg.app.icon_source.exists():
         if cfg.app.icon_shape == "rounded":
             icon = _rounded_icon(cfg.app.icon_source, icon_size)
@@ -88,18 +132,15 @@ def generate_feature_graphic(
             icon = _icon_with_transparency(cfg.app.icon_source).resize(
                 (icon_size, icon_size), Image.LANCZOS
             )
-        canvas.paste(icon, (margin, (HEIGHT - icon_size) // 2), icon)
-        text_left = margin + icon_size + 36
-    else:
-        text_left = margin
 
-    max_text_width = WIDTH - text_left - margin
+    max_text_width = WIDTH - 2 * margin - (icon_size + gap if icon else 0)
 
     font = _fit_single_line_font(
         draw, cfg.style.font_bold, "bold", headline, max_text_width, start_size=64, min_size=32
     )
     line_height = font.size + round(font.size * 0.25)
     block_h = line_height
+    text_w = draw.textlength(headline, font=font)
 
     sub_font = None
     sub_line_height = 0
@@ -110,28 +151,27 @@ def generate_feature_graphic(
         )
         sub_line_height = sub_font.size + round(sub_font.size * 0.3)
         sub_gap = round(sub_font.size * 0.6)
+        text_w = max(text_w, draw.textlength(subtitle, font=sub_font))
+
+    # Icon and text centered as one group, the calm middle of a generated
+    # background, matching the App Store header / search results images.
+    group_w = (icon_size + gap if icon else 0) + round(text_w)
+    left = (WIDTH - group_w) // 2
+    if icon:
+        canvas.paste(icon, (left, (HEIGHT - icon_size) // 2), icon)
+    text_left = left + (icon_size + gap if icon else 0)
+    text_right = text_left + round(text_w)
 
     total_h = block_h + (sub_gap + sub_line_height if subtitle else 0)
     top = (HEIGHT - total_h) // 2
 
-    # Sampled from the actual region each block sits on (see compose.py's
-    # render_shot for why) rather than one color for both, so a generated
-    # background whose brightness varies across the banner still keeps both
-    # lines visible, matching the configured brand color whenever it already
-    # contrasts enough against that region.
-    title_color = _text_color(
-        canvas, cfg.style, cfg.style.title_color, text_left, top, WIDTH - margin, top + block_h
-    )
+    # Picked per block from the region it sits on (see brand_text_color).
+    title_color = brand_text_color(canvas, cfg, icon, (text_left, top, text_right, top + block_h))
     draw.text((text_left, top), headline, font=font, fill=title_color)
 
     if subtitle and sub_font:
         sub_top = top + block_h + sub_gap
-        sub_color = _text_color(
-            canvas,
-            cfg.style,
-            cfg.style.subtitle_color or cfg.style.title_color,
-            text_left, sub_top, WIDTH - margin, sub_top + sub_line_height,
-        )
+        sub_color = brand_text_color(canvas, cfg, icon, (text_left, sub_top, text_right, sub_top + sub_line_height))
         draw.text((text_left, sub_top), subtitle, font=sub_font, fill=sub_color)
 
     dest = cfg.feature_graphic_path(lang)

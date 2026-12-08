@@ -11,6 +11,7 @@ dependencies = [
     "PyYAML>=6.0",
     "fonttools>=4.0",
     "openai>=1.50",
+    "PyJWT[crypto]>=2.8",
 ]
 
 [project.scripts]

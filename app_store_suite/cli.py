@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import ai_titles
 from . import backgrounds
+from . import creative_assets
 from . import devices as devices_mod
 from . import ship
 from . import titles_store
@@ -187,6 +188,57 @@ def cmd_feature_graphic(args: argparse.Namespace) -> None:
         )
     dest = generate_feature_graphic(cfg, lang, headline, subtitle, bg_image_path=bg_image_path)
     print(f"Feature graphic written to {dest}")
+
+
+def _creative_kinds(args: argparse.Namespace) -> list[str]:
+    return list(creative_assets.KINDS) if args.kind in (None, "all") else [args.kind]
+
+
+def cmd_creative_assets(args: argparse.Namespace) -> None:
+    cfg = load_config(args.config)
+    langs = args.lang.split(",") if args.lang else cfg.languages
+    for kind_name in _creative_kinds(args):
+        bg = creative_assets.resolve_bg(cfg, kind_name)
+        if bg is None:
+            print(f"No {kind_name} background picked (generate-creative-bg + creative-bg-pick) — plain background_color fill.")
+        for lang in langs:
+            title, subtitle = creative_assets.read_copy(cfg, lang, kind_name)
+            dest = creative_assets.render(cfg, lang, kind_name, title, subtitle, bg)
+            print(f"{lang} {kind_name} written to {dest}")
+
+
+def cmd_generate_creative_bg(args: argparse.Namespace) -> None:
+    cfg = load_config(args.config)
+    for kind_name in _creative_kinds(args):
+        dest = creative_assets.generate_bg(cfg, kind_name)
+        print(f"{kind_name} background written to {dest}")
+    print("Review, then run 'appstoresuite creative-bg-pick --kind <kind> --set <n>'.")
+
+
+def cmd_creative_bg_pick(args: argparse.Namespace) -> None:
+    cfg = load_config(args.config)
+    for kind_name in _creative_kinds(args):
+        if args.list:
+            print(f"{kind_name}: sets {creative_assets.bg_sets(cfg, kind_name) or 'none'}, "
+                  f"chosen {creative_assets.load_bg_choice(cfg, kind_name)}")
+        elif args.clear:
+            creative_assets.save_bg_choice(cfg, kind_name, None)
+            print(f"{kind_name}: background choice cleared")
+        elif args.set is None:
+            raise SystemExit("--set is required (unless using --clear or --list)")
+        else:
+            creative_assets.save_bg_choice(cfg, kind_name, args.set)
+            print(f"{kind_name}: will use background set{args.set}")
+
+
+def cmd_push_creative(args: argparse.Namespace) -> None:
+    cfg = load_config(args.config)
+    langs = args.lang.split(",") if args.lang else cfg.languages
+    creative_assets.push(cfg, langs, _creative_kinds(args), attach=args.attach)
+    if args.attach:
+        print("Attached to the editable version: they go to App Review when that version is submitted.")
+    else:
+        print("Uploaded to the Asset Library only (use --attach to put them on the editable version).")
 
 
 def cmd_generate_fg_bg(args: argparse.Namespace) -> None:
@@ -530,6 +582,46 @@ def main(argv: list[str] | None = None) -> None:
         "Defaults to app-store-suite's own vendored copy if arb_translate isn't already on PATH.",
     )
     p_translate_arb.set_defaults(func=cmd_translate_arb)
+
+    kind_help = "header, search or all (default: all)"
+    kind_choices = [*creative_assets.KINDS, "all"]
+    config_help = "Path to the app_store_suite.yaml config file (see `appstoresuite init`)"
+
+    p_ca = sub.add_parser(
+        "creative-assets",
+        help="Render the App Store product page header (3840x1646) and search results (3840x2560) images",
+    )
+    p_ca.add_argument("--config", required=True, help=config_help)
+    p_ca.add_argument("--kind", choices=kind_choices, help=kind_help)
+    p_ca.add_argument("--lang", help="Comma-separated language codes (default: all configured)")
+    p_ca.set_defaults(func=cmd_creative_assets)
+
+    p_gcb = sub.add_parser(
+        "generate-creative-bg",
+        help="Generate an AI background for the App Store header / search results images (OpenAI images API)",
+    )
+    p_gcb.add_argument("--config", required=True, help=config_help)
+    p_gcb.add_argument("--kind", choices=kind_choices, help=kind_help)
+    p_gcb.set_defaults(func=cmd_generate_creative_bg)
+
+    p_cbp = sub.add_parser("creative-bg-pick", help="Choose the generated background set per creative asset kind")
+    p_cbp.add_argument("--config", required=True, help=config_help)
+    p_cbp.add_argument("--kind", choices=kind_choices, help=kind_help)
+    p_cbp.add_argument("--set", type=int, help="Background set number to use")
+    p_cbp.add_argument("--clear", action="store_true", help="Use the plain background_color fill")
+    p_cbp.add_argument("--list", action="store_true", help="List sets and the current choice")
+    p_cbp.set_defaults(func=cmd_creative_bg_pick)
+
+    p_pc = sub.add_parser(
+        "push-creative",
+        help="Upload the header / search results images to the App Store Connect Asset Library "
+        "(and, with --attach, put them on the editable version's localizations)",
+    )
+    p_pc.add_argument("--config", required=True, help=config_help)
+    p_pc.add_argument("--kind", choices=kind_choices, help=kind_help)
+    p_pc.add_argument("--lang", help="Comma-separated language codes (default: all configured)")
+    p_pc.add_argument("--attach", action="store_true", help="Also place them on the editable App Store version")
+    p_pc.set_defaults(func=cmd_push_creative)
 
     p_push = sub.add_parser(
         "push",

@@ -149,7 +149,7 @@ def _env_value(cfg: StudioConfig, key: str) -> str | None:
     return parse_dotenv(cfg.app.flutter_dir / ".env").get(key)
 
 
-def _generate_one(api_key: str, reference_path: Path, prompt: str) -> bytes:
+def _generate_one(api_key: str, reference_path: Path, prompt: str, size: str | None = None) -> bytes:
     from openai import OpenAI  # deferred: only needed when generate-bgs actually runs
 
     client = OpenAI(api_key=api_key)
@@ -158,6 +158,7 @@ def _generate_one(api_key: str, reference_path: Path, prompt: str) -> bytes:
             model=MODEL,
             image=f,
             prompt=prompt,
+            **({"size": size} if size else {}),
         )
     return base64.b64decode(result.data[0].b64_json)
 

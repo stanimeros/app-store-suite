@@ -314,6 +314,34 @@ Adjust `BACKGROUND_PROMPT` in `backgrounds.py` to steer the look. The feature
 graphic has its own equivalent pair, `generate-fg-bg` / `fg-bg-pick`, which uses
 the app icon as its visual reference and falls back to `style.background_color`.
 
+## App Store header and search results images
+
+Since iOS / iPadOS 27 the App Store can show a product page header
+(3840x1646 PNG, 21:9, safe area 1646x661 centered) and a search results image
+(3840x2560, 3:2, safe area 2168x1030 centered) instead of the screenshot strip.
+Specs come from App Store Connect's `/v1/appAssetLibraryRefData`. Images only;
+Apple also accepts videos, which this tool doesn't make.
+
+The copy per language lives in `<output_dir>/<lang>/creative_assets.json`:
+
+```json
+{"header": {"title": "My App", "subtitle": "One short line"},
+ "search": {"title": "My App", "subtitle": "One short line"}}
+```
+
+```bash
+appstoresuite generate-creative-bg --config app_store_suite.yaml   # optional, OpenAI
+appstoresuite creative-bg-pick --config app_store_suite.yaml --kind header --set 1
+appstoresuite creative-assets --config app_store_suite.yaml        # -> <lang>/creative/{header,search}.png
+appstoresuite push-creative --config app_store_suite.yaml --attach
+```
+
+`push-creative` talks to the App Store Connect API directly (fastlane has no
+support yet), with the same API key as the Fastfile. It uploads each image to
+the app's Asset Library and, with `--attach`, puts it in its slot on the
+editable version's localization, replacing what was there. Attached assets go
+to App Review with that version; nothing is submitted by this command.
+
 ## Listing copy: current vs. proposed
 
 Each listing field is a plain text file at its real fastlane path
