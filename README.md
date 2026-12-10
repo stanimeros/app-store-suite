@@ -21,7 +21,7 @@ same way `pubspec.yaml` and `l10n.yaml` do.
 ## Install
 
 ```bash
-git clone <this repo> && cd app-store-suite
+git clone https://github.com/stanimeros/app-store-suite && cd app-store-suite
 pipx install --editable .
 ```
 
