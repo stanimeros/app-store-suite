@@ -380,6 +380,19 @@ screenshots (any device key containing `tablet`) go to both Play's sevenInch and
 tenInch buckets; iOS screenshots are auto-bucketed by App Store Connect from
 their pixel dimensions.
 
+### Shipping quirks handled by `ship-*`
+
+- **altool's harmless ERROR line.** On Xcode 26+, altool often logs
+  `ERROR: [ContentDelivery.Uploader…] Failed to create URL for
+  'CDUploaderStateInfoResumeFilePath'` and then `UPLOAD SUCCEEDED with no
+  errors`. fastlane counts any `ERROR:` line as a failure, so the lane exits 1
+  although the build reached App Store Connect. `ship-ios` reads altool's own
+  verdict: when the upload succeeded it reports success and lists the noise.
+  Steps after the upload in the lane did not run.
+- **macOS system Ruby.** When the only `bundle` on PATH is the macOS one
+  (Ruby 2.6, common in `bash -lc` and agent shells), `ship-*` puts Homebrew's
+  Ruby and its gem bin dir first on PATH for bundle and fastlane.
+
 ### Fastlane patches
 
 Three bugs live in fastlane's own `deliver` Ruby, not in this project.

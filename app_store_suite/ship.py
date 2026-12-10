@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from .config import parse_dotenv
@@ -14,6 +16,11 @@ class ShipError(RuntimeError):
 
 def _require(cmd: str, hint: str = "") -> None:
     if shutil.which(cmd) is None:
+        raise ShipError(f"'{cmd}' not found on PATH" + (f" ({hint})" if hint else ""))
+
+
+def _require_on(env: dict, cmd: str, hint: str = "") -> None:
+    if shutil.which(cmd, path=env.get("PATH")) is None:
         raise ShipError(f"'{cmd}' not found on PATH" + (f" ({hint})" if hint else ""))
 
 
@@ -82,8 +89,76 @@ def _missing_credentials(project_dir: Path) -> list[str]:
     return [marker for marker in _PLACEHOLDER_CREDENTIAL_MARKERS if marker in text]
 
 
+# macOS still ships Ruby 2.6 at /usr/bin, which can't run current fastlane or
+# the bundler a modern Gemfile.lock asks for. A login shell (`bash -lc`) or an
+# agent's shell often has only that one on PATH even when Homebrew's Ruby is
+# installed, so `bundle install` fails before anything is built.
+_SYSTEM_RUBY_BINS = {"/usr/bin", "/System/Library/Frameworks/Ruby.framework/Versions/Current/usr/bin"}
+_HOMEBREW_RUBY_BINS = ("/opt/homebrew/opt/ruby/bin", "/usr/local/opt/ruby/bin")
+
+
+def _ruby_env() -> dict:
+    """The environment for bundle/fastlane: Homebrew's Ruby (and its gem bin dir)
+    first on PATH when the only `bundle` found is the macOS system one."""
+    env = os.environ.copy()
+    bundle = shutil.which("bundle", path=env.get("PATH"))
+    if bundle and str(Path(bundle).parent) not in _SYSTEM_RUBY_BINS:
+        return env
+    for ruby_bin in _HOMEBREW_RUBY_BINS:
+        ruby = Path(ruby_bin) / "ruby"
+        if not ruby.exists():
+            continue
+        dirs = [ruby_bin]
+        try:
+            gem_bin = subprocess.run(
+                [str(ruby), "-e", "print Gem.bindir"], capture_output=True, text=True, check=True
+            ).stdout.strip()
+            if gem_bin:
+                dirs.append(gem_bin)
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        env["PATH"] = os.pathsep.join(dirs + [env.get("PATH", "")])
+        print(f"Using Homebrew Ruby at {ruby_bin} (the system Ruby can't run fastlane)", file=sys.stderr)
+        return env
+    return env
+
+
+def _run_tee(cmd: list[str], cwd: Path, env: dict) -> tuple[int, str]:
+    """Runs cmd with its output shown live as usual, and also returns it."""
+    proc = subprocess.Popen(
+        cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace", bufsize=1,
+    )
+    lines = []
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        lines.append(line)
+    return proc.wait(), "".join(lines)
+
+
+# altool's own verdict on a TestFlight upload. fastlane counts any "ERROR:"
+# line altool prints as a failure, and altool (Xcode 26+) regularly logs a
+# harmless "ERROR: [ContentDelivery.Uploader...] Failed to create URL for
+# 'CDUploaderStateInfoResumeFilePath'" right before reporting this — so the
+# lane exits 1 although the build reached App Store Connect.
+_ALTOOL_SUCCESS = "UPLOAD SUCCEEDED with no errors"
+_ALTOOL_ERROR = re.compile(r"\[altool\].*?ERROR:\s*(.+)")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class UploadedWithErrors(ShipError):
+    """fastlane failed, but altool had already reported the upload as succeeded."""
+
+    def __init__(self, noise: list[str]):
+        self.noise = noise
+        super().__init__("uploaded, but fastlane failed on altool's log lines")
+
+
 def _fastlane(project_dir: Path, platform: str, lane: str) -> None:
-    _require("bundle", "gem install bundler")
+    env = _ruby_env()
+    _require_on(env, "bundle", "gem install bundler")
     if not (project_dir / "Gemfile").exists():
         raise ShipError(
             f"no Gemfile at {project_dir} — run `appstoresuite init` to scaffold one, "
@@ -97,10 +172,17 @@ def _fastlane(project_dir: Path, platform: str, lane: str) -> None:
             + ") — fill in ANDROID_PACKAGE_NAME/IOS_BUNDLE_ID/PLAY_JSON_KEY/ASC_KEY_ID/"
             "ASC_ISSUER_ID/ASC_KEY_PATH at the top of fastlane/Fastfile before shipping"
         )
-    check = subprocess.run(["bundle", "check"], cwd=project_dir, capture_output=True)
+    check = subprocess.run(["bundle", "check"], cwd=project_dir, env=env, capture_output=True)
     if check.returncode != 0:
-        _run(["bundle", "install"], cwd=project_dir)
-    _run(["bundle", "exec", "fastlane", platform, lane], cwd=project_dir)
+        _run(["bundle", "install"], cwd=project_dir, env=env)
+    cmd = ["bundle", "exec", "fastlane", platform, lane]
+    code, output = _run_tee(cmd, cwd=project_dir, env=env)
+    if code == 0:
+        return
+    plain = _ANSI.sub("", output)
+    if platform == "ios" and _ALTOOL_SUCCESS in plain:
+        raise UploadedWithErrors(sorted({m.group(1).strip() for m in _ALTOOL_ERROR.finditer(plain)}))
+    raise ShipError(f"command failed ({code}): {' '.join(cmd)}")
 
 
 # Default App Store Connect locale `deliver`/`pilot` fall back to — matches
@@ -132,7 +214,18 @@ def ship_ios(project_dir: Path, lane: str = "ship_testflight") -> bool:
     """
     _require("flutter")
     _require_release_notes(project_dir)
-    _fastlane(project_dir, "ios", lane)
+    try:
+        _fastlane(project_dir, "ios", lane)
+    except UploadedWithErrors as exc:
+        print(
+            "\nfastlane exited with an error, but altool reported "
+            f"'{_ALTOOL_SUCCESS}', so the build is on App Store Connect. "
+            "Any steps after the upload in the lane did not run. "
+            "altool's error lines (harmless here):",
+            file=sys.stderr,
+        )
+        for line in exc.noise or ["(none captured)"]:
+            print(f"  {line}", file=sys.stderr)
     return not _lane_is_stub(project_dir, "ios")
 
 
