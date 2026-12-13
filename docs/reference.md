@@ -38,12 +38,12 @@ app:
   bundle_id: com.yourcompany.yourapp
   asc_key_id: XXXXXXXXXX
   asc_issuer_id: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-  asc_key_path: keys/AuthKey_XXXXXXXXXX.p8      # relative to flutter_dir
+  asc_key_path: ~/Developer/keys/AuthKey_XXXXXXXXXX.p8   # shared by all apps; ~ is expanded
   android_package_name: com.yourcompany.yourapp
-  play_json_key: keys/your-service-account.json # relative to flutter_dir
+  play_json_key: ~/Developer/keys/your-service-account.json
 ```
 
-Key files and `.env` belong in your app's repo and should stay gitignored.
+Key files live once in `~/Developer/keys` (outside every repo, `chmod 600`) and are shared by all apps on the same team; relative paths still work and resolve against `flutter_dir`. `.env` belongs in your app's repo and stays gitignored.
 
 Where store locale codes differ from your language codes (Play uses `el-GR`
 where App Store Connect uses `el`), add overrides — otherwise your code is

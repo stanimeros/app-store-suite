@@ -24,9 +24,9 @@ app:
   # bundle_id: com.yourcompany.yourapp
   # asc_key_id: XXXXXXXXXX
   # asc_issuer_id: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-  # asc_key_path: keys/AuthKey_XXXXXXXXXX.p8
+  # asc_key_path: ~/Developer/keys/AuthKey_XXXXXXXXXX.p8
   # android_package_name: com.yourcompany.yourapp
-  # play_json_key: keys/your-service-account.json
+  # play_json_key: ~/Developer/keys/your-service-account.json
 
 languages:
   - en # first language is the default
