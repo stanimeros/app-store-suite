@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import time
 from io import BytesIO
@@ -219,7 +220,10 @@ def force_portrait(serial: str, avd_name: str | None = None) -> None:
 def open_url(serial: str, url: str) -> None:
     """Opens a deep link (or any URL) via an ACTION_VIEW intent, e.g. for auto-capture routes."""
     subprocess.run(
-        [_adb(), "-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url],
+        # `adb shell` runs its arguments through the device's shell: quote the
+        # URL, or its first `&` ends the command and drops every later query
+        # parameter (centre=, lang=...).
+        [_adb(), "-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", shlex.quote(url)],
         capture_output=True, text=True, check=True,
     )
 
