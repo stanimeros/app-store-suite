@@ -105,6 +105,35 @@ class ShotConfig:
 
 
 @dataclass
+class VariantConfig:
+    """One full set of shots taken in the same app session as the others, e.g. a
+    dark and a light theme: `query` (e.g. "theme=dark") is appended to every
+    shot's route, raw captures go to raw/<id>/<lang>/<device>/, and
+    `compose --variant <id>` composes that set (on `background_set` for every
+    shot when given, else each shot's bg-pick choice)."""
+
+    id: str
+    query: str = ""
+    background_set: int | None = None
+
+
+@dataclass
+class PrepareConfig:
+    """Puts the device in a screenshot state before the app's first frame, so no
+    permission dialog or real status bar ends up in a shot. All optional."""
+
+    # "lat,lng": iOS `simctl location set`; Android a mock location on the gps,
+    # network and fused providers (plus location on and Google Location Accuracy
+    # on, whose "Turn on" dialog would otherwise cover the shot).
+    location: str | None = None
+    # iOS 9:41, full bars and battery; Android demo mode (9:41, wifi, battery).
+    status_bar: bool = False
+    # Permissions granted before launch: any of location, notifications, camera,
+    # photos, contacts, microphone. iOS `simctl privacy grant`, Android `pm grant`.
+    grant: list[str] = field(default_factory=list)
+
+
+@dataclass
 class AutoCaptureConfig:
     """Timing knobs for `auto-capture` — overridable per run via CLI flags."""
 
@@ -119,6 +148,14 @@ class AutoCaptureConfig:
     # scriptable, e.g. Xcode 27's DeviceHub). The app's debug router must poll
     # the file; see README "Auto-capture requirements". Needs app.bundle_id.
     ios_route_file: str | None = None
+    # Full sets taken in one app session per device (see VariantConfig).
+    variants: list[VariantConfig] = field(default_factory=list)
+    prepare: PrepareConfig = field(default_factory=PrepareConfig)
+    # Seconds to wait between devices (lets the machine cool down).
+    device_pause: float = 0.0
+    # After render_delay, keep screenshotting until two in a row match (images,
+    # map tiles and data have landed), for up to this many seconds more; 0 off.
+    settle_timeout: float = 20.0
 
 
 @dataclass
@@ -157,6 +194,16 @@ class StudioConfig:
     # Only needed where they differ; unmapped languages are tried as-is first, then
     # against a few common variants (see store_listing.py's _resolve_locale).
     store_locales: dict[str, str] = field(default_factory=dict)
+    # The variant being captured or composed (set by the CLI, not the yaml):
+    # raw captures and the background set follow it.
+    active_variant: VariantConfig | None = None
+
+    def variant(self, variant_id: str) -> VariantConfig:
+        for v in self.auto_capture.variants:
+            if v.id == variant_id:
+                return v
+        known = ", ".join(v.id for v in self.auto_capture.variants) or "none configured"
+        raise ConfigError(f"Unknown variant '{variant_id}' in {self.config_path} ({known})")
 
     def deep_link(self, route: str) -> str:
         if not self.app.deep_link_scheme:
@@ -187,7 +234,10 @@ class StudioConfig:
         in-app language per capture (e.g. `?lang=el`) — each language's raw shots are
         kept apart under `raw/<lang>/` instead of overwriting the shared `raw_dir`.
         Falls back to the plain `raw_dir` when `lang` is None."""
-        return self.raw_dir if lang is None else self.raw_dir / lang
+        base = self.raw_dir
+        if self.active_variant is not None:
+            base = base / self.active_variant.id
+        return base if lang is None else base / lang
 
     @property
     def icon_path(self) -> Path:
@@ -417,6 +467,10 @@ def load_config(path: str | Path) -> StudioConfig:
         warmup_delay=float(ac_raw.get("warmup_delay", 0)),
         render_delay=float(ac_raw.get("render_delay", 6.0)),
         ios_route_file=ac_raw.get("ios_route_file") or None,
+        variants=_parse_variants(ac_raw.get("variants"), path),
+        prepare=_parse_prepare(ac_raw.get("prepare"), path),
+        device_pause=float(ac_raw.get("device_pause", 0)),
+        settle_timeout=float(ac_raw.get("settle_timeout", 20)),
     )
 
     return StudioConfig(
@@ -429,3 +483,42 @@ def load_config(path: str | Path) -> StudioConfig:
         store_locales=store_locales,
         auto_capture=auto_capture,
     )
+
+
+PERMISSIONS = ("location", "notifications", "camera", "photos", "contacts", "microphone")
+
+
+def _parse_variants(raw, path: Path) -> list[VariantConfig]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError(f"{path}: 'auto_capture.variants' must be a list")
+    out: list[VariantConfig] = []
+    for i, v in enumerate(raw):
+        if not isinstance(v, dict) or not v.get("id"):
+            raise ConfigError(f"{path}: auto_capture.variants[{i}] needs an 'id'")
+        bg = v.get("background_set")
+        out.append(VariantConfig(id=str(v["id"]), query=str(v.get("query") or ""),
+                                 background_set=int(bg) if bg is not None else None))
+    if len({v.id for v in out}) != len(out):
+        raise ConfigError(f"{path}: auto_capture.variants ids must be unique")
+    return out
+
+
+def _parse_prepare(raw, path: Path) -> PrepareConfig:
+    if raw is None:
+        return PrepareConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: 'auto_capture.prepare' must be a mapping")
+    location = raw.get("location")
+    if location is not None:
+        try:
+            lat, lng = (float(x) for x in str(location).split(","))
+        except ValueError:
+            raise ConfigError(f"{path}: auto_capture.prepare.location must be 'lat,lng'") from None
+        location = f"{lat},{lng}"
+    grant = raw.get("grant") or []
+    bad = [g for g in grant if g not in PERMISSIONS]
+    if bad:
+        raise ConfigError(f"{path}: auto_capture.prepare.grant: unknown {bad} (known: {', '.join(PERMISSIONS)})")
+    return PrepareConfig(location=location, status_bar=bool(raw.get("status_bar", False)), grant=list(grant))

@@ -186,12 +186,54 @@ Timer.periodic(const Duration(milliseconds: 400), (_) {
 });
 ```
 
+### One run for every device, theme and language
+
+```yaml
+auto_capture:
+  warmup_delay: 15
+  render_delay: 8
+  settle_timeout: 20     # after render_delay, keep shooting until two frames match
+  device_pause: 60       # seconds between devices (cool-down)
+  variants:              # full sets from the same app session
+    - id: dark
+      query: theme=dark  # appended to every route
+      background_set: 3  # compose --variant dark uses set3 for every shot
+    - id: light
+      query: theme=light
+      background_set: 2
+  prepare:               # before the app's first frame
+    location: "38.4796,22.5840"
+    status_bar: true     # 9:41, full bars and battery
+    grant: [location, notifications]
+```
+
+`appstoresuite auto-capture --config app_store_suite.yaml --lang el,en` then
+boots each device once, launches the app once, and takes every variant in
+every language (raw/<variant>/<lang>/<device>/) before the next device.
+
+- **prepare** grants the permissions (iOS `simctl privacy`, Android `pm grant`;
+  on a fresh device the app is installed with one extra launch first, since
+  only an installed app can be granted anything), sets the location (Android:
+  a mock location on the gps, network and fused providers, location on and
+  Google Location Accuracy on) and the status bar (iOS `simctl status_bar`,
+  Android demo mode).
+- **Settling:** a shot is kept once two screenshots 2 s apart match, so late
+  network images, map tiles and data are in it; a screen still changing after
+  `settle_timeout` is kept as is and listed at the end to check by eye.
+- **System dialogs (Android):** when a window other than the app has focus
+  after a shot, its accepting button (Allow, While using the app, Turn on, OK)
+  is tapped and the shot taken again. iOS alerts can't be read from outside
+  the app: `prepare.grant` keeps them from showing.
+- `--variant` captures one variant; `--device-pause` overrides the pause.
+- `compose --variant <id>` composes one set (default: the first variant) into
+  the usual store folders; compose the one to push last.
+
 ## Where files go
 
 ```
 fastlane/
   appstoresuite/          # this tool's working data — commit it
-    raw/<lang>/<device>/  #   raw captures (expensive to redo)
+    raw/[<variant>/]<lang>/<device>/  #   raw captures (expensive to redo)
     backgrounds/
       shots/set<N>/       #   generate-bgs candidates, one set per run
       shots/choices.json  #   bg-pick: which set each shot uses
@@ -303,6 +345,27 @@ no-op on iOS, where the app icon ships inside the binary. Android tablet
 screenshots (any device key containing `tablet`) go to both Play's sevenInch and
 tenInch buckets; iOS screenshots are auto-bucketed by App Store Connect from
 their pixel dimensions.
+
+### A/B tests (App Store Product Page Optimization)
+
+fastlane can't make these; `ab-test` does it through the App Store Connect API
+with the same key:
+
+```bash
+appstoresuite ab-test --config app_store_suite.yaml --name "Light screenshots" \
+  --treatment Light --screenshots fastlane/screenshots-light/ios --lang el,en
+appstoresuite ab-test --config app_store_suite.yaml --name "Light screenshots" --start
+appstoresuite ab-test --config app_store_suite.yaml --list
+```
+
+The first command makes the test as a draft (or refills it while it still is
+one): one treatment, its screenshots from `<folder>/<lang or locale>/*.png`
+for every product page locale of that language (`en` fills en-US and en-GB),
+sorted by their number prefix, display type from the pixel size. The original
+page is the control; `--traffic` (default 50) is the share of visitors in the
+test. `--start` only works once the version is live; Apple reviews the
+treatment's screenshots. Google Play's store listing experiments have no API:
+set those up in Play Console.
 
 ### Shipping quirks handled by `ship-*`
 

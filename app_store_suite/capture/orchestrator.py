@@ -4,7 +4,7 @@ import time
 from contextlib import contextmanager
 
 from ..config import DeviceConfig, StudioConfig
-from . import android, flutter_app, ios
+from . import android, flutter_app, ios, prepare
 
 
 @contextmanager
@@ -14,8 +14,10 @@ def device_session(
     device: DeviceConfig,
     warmup_delay: float = 0.0,
 ):
-    """Boots the device (if needed), launches the app, and yields (take_screenshot,
-    open_url) — tearing both down afterward. Used by auto-capture, the only capture
+    """Boots the device (if needed), prepares it (auto_capture.prepare), launches
+    the app, and yields (take_screenshot, open_url, accept_dialog) — tearing both
+    down afterward. accept_dialog() taps through a system dialog covering the app
+    (Android) and returns its label, or None when the app has the screen. Used by auto-capture, the only capture
     path app-store-suite has (see autocapture.py).
     """
     if device.kind == "ios":
@@ -29,6 +31,9 @@ def device_session(
         ios.boot(udid)
         identifier = udid
         take_screenshot = lambda dest: ios.screenshot(udid, dest)  # noqa: E731
+        # iOS alerts can't be read from outside the app: prepare.grant keeps
+        # them from showing instead.
+        accept_dialog = lambda: None  # noqa: E731
         route_file = cfg.auto_capture.ios_route_file
         if route_file:
             if not cfg.app.bundle_id:
@@ -53,9 +58,20 @@ def device_session(
         android.force_portrait(identifier, device.identifier)
         take_screenshot = lambda dest: android.screenshot(identifier, dest)  # noqa: E731
         open_url = lambda url: android.open_url(identifier, url)  # noqa: E731
+        package = cfg.app.android_package_name
+
+        def accept_dialog() -> str | None:
+            # A window other than the app's has focus: a system dialog.
+            focus = prepare.android_focus(identifier)
+            if not package or not focus or focus == package:
+                return None
+            return prepare.accept_android_dialog(identifier) or f"(unknown dialog: {focus})"
 
     flutter_proc = None
     try:
+        prep = cfg.auto_capture.prepare
+        if prep.grant or prep.location or prep.status_bar:
+            _prepare_device(cfg, device, identifier)
         print(f"Launching {cfg.app.name} (flutter run)... this can take a minute")
         flutter_proc, log_path = flutter_app.launch(cfg.app.flutter_dir, identifier)
         flutter_app.wait_until_ready(log_path)
@@ -67,7 +83,7 @@ def device_session(
             time.sleep(warmup_delay)
         if device.kind == "android":
             android.force_portrait(identifier, device.identifier)
-        yield take_screenshot, open_url
+        yield take_screenshot, open_url, accept_dialog
     finally:
         if flutter_proc:
             flutter_app.stop(flutter_proc)
@@ -79,3 +95,30 @@ def device_session(
                 ios.shutdown(identifier)
             else:
                 android.kill(identifier)
+
+
+def _prepare_device(cfg: StudioConfig, device: DeviceConfig, identifier: str) -> None:
+    """Grants, location and status bar before the app's first frame. Permissions
+    can only be granted to an installed app, so a first run on a fresh device
+    installs it with one extra launch."""
+    prep = cfg.auto_capture.prepare
+    if device.kind == "ios":
+        app_id = cfg.app.bundle_id
+        installed = lambda: prepare.ios_app_installed(identifier, app_id)  # noqa: E731
+    else:
+        app_id = cfg.app.android_package_name
+        installed = lambda: prepare.android_app_installed(identifier, app_id)  # noqa: E731
+    if prep.grant and not app_id:
+        print("  WARNING: auto_capture.prepare.grant needs app.bundle_id / app.android_package_name")
+    elif prep.grant and not installed():
+        print(f"  {cfg.app.name} isn't installed here yet: installing it first, so its permissions can be granted")
+        proc, log_path = flutter_app.launch(cfg.app.flutter_dir, identifier)
+        try:
+            flutter_app.wait_until_ready(log_path)
+        finally:
+            flutter_app.stop(proc)
+    print("  preparing the device (permissions, location, status bar)")
+    if device.kind == "ios":
+        prepare.prepare_ios(identifier, app_id, prep)
+    else:
+        prepare.prepare_android(identifier, app_id, prep)

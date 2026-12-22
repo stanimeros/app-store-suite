@@ -133,7 +133,11 @@ def resolve_background_path(cfg: StudioConfig, shot_id: str) -> Path | None:
     """The shot's chosen generated background (via `bg-pick`), if one was picked and
     its file is still on disk. None means compose skips this shot entirely — this is
     the normal state until generate-bgs + bg-pick have been run for a shot."""
-    set_number = load_choices(cfg).get(shot_id)
+    variant = cfg.active_variant
+    if variant is not None and variant.background_set is not None:
+        set_number = variant.background_set
+    else:
+        set_number = load_choices(cfg).get(shot_id)
     if set_number is None:
         return None
     path = set_dir(cfg, set_number) / f"{shot_id}.png"

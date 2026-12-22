@@ -104,11 +104,40 @@ def cmd_auto_capture(args: argparse.Namespace) -> None:
         render_delay=args.render_delay,
         warmup_delay=args.warmup_delay,
         lang=args.lang,
+        variant=args.variant,
+        device_pause=args.device_pause,
+        shot_ids=args.shot.split(",") if args.shot else None,
     )
+
+
+def cmd_ab_test(args: argparse.Namespace) -> None:
+    from . import ab_test
+
+    cfg = load_config(args.config)
+    if args.list:
+        for exp in ab_test.list_tests(cfg):
+            a = exp["attributes"]
+            print(f"{a['name']}: {a.get('state')} ({a.get('trafficProportion')}% traffic)")
+        return
+    if not args.name:
+        raise SystemExit("--name is required")
+    if args.screenshots:
+        langs = args.lang.split(",") if args.lang else cfg.languages
+        ab_test.create_test(cfg, args.name, args.treatment, Path(args.screenshots), args.traffic, langs)
+    if args.start:
+        exp = ab_test.start_test(cfg, args.name)
+        print(f"Started '{args.name}': {exp['attributes'].get('state')}")
+    elif args.screenshots:
+        print(f"Ready. Start it once the version is live: ab-test --name {args.name!r} --start")
 
 
 def cmd_compose(args: argparse.Namespace) -> None:
     cfg = load_config(args.config)
+    if args.variant:
+        cfg.active_variant = cfg.variant(args.variant)
+    elif cfg.auto_capture.variants:
+        cfg.active_variant = cfg.auto_capture.variants[0]
+        print(f"Composing variant '{cfg.active_variant.id}' (the first; pick one with --variant)")
     langs = [args.lang] if args.lang else cfg.languages
     for lang in langs:
         outputs = compose_all(cfg, lang, only_device=args.device)
@@ -461,12 +490,48 @@ def main(argv: list[str] | None = None) -> None:
         "run (e.g. --lang en,el) — each device is only booted/launched once and captures "
         "every listed language back-to-back before moving to the next device.",
     )
+    p_auto.add_argument(
+        "--variant",
+        help="Only capture this auto_capture.variants id (default: every variant, one after another "
+        "in the same app session)",
+    )
+    p_auto.add_argument(
+        "--device-pause",
+        type=float,
+        default=None,
+        help="Seconds to wait between devices. Defaults to auto_capture.device_pause (0 if unset).",
+    )
+    p_auto.add_argument("--shot", help="Only these shot ids, comma-separated (e.g. to retake one)")
     p_auto.set_defaults(func=cmd_auto_capture)
+
+    p_ab = sub.add_parser(
+        "ab-test",
+        help="App Store Product Page Optimization: a test whose treatment uses other screenshots "
+        "(e.g. a light set). Play's experiments have no API: use Play Console for those.",
+    )
+    p_ab.add_argument("--config", required=True, help="Path to the app_store_suite.yaml config file")
+    p_ab.add_argument("--name", help="Test name (reused while it's still a draft)")
+    p_ab.add_argument("--treatment", default="B", help="Treatment name (default B)")
+    p_ab.add_argument(
+        "--screenshots",
+        help="Folder with <lang or locale>/*.png composed iOS screenshots for the treatment "
+        "(e.g. fastlane/screenshots-light/ios)",
+    )
+    p_ab.add_argument("--lang", help="Languages, comma-separated (default: all configured)")
+    p_ab.add_argument("--traffic", type=int, default=50, help="Percent of visitors in the test (default 50)")
+    p_ab.add_argument("--start", action="store_true", help="Start the test (the version must be live)")
+    p_ab.add_argument("--list", action="store_true", help="List the app's tests")
+    p_ab.set_defaults(func=cmd_ab_test)
 
     p_compose = sub.add_parser("compose", help="Frame + brand raw screenshots into store-ready images")
     p_compose.add_argument("--config", required=True, help="Path to the app_store_suite.yaml config file (see `appstoresuite init`)")
     p_compose.add_argument("--device", help="Only compose this device key from the config")
     p_compose.add_argument("--lang", help="Only compose this language (defaults to all configured languages)")
+    p_compose.add_argument(
+        "--variant",
+        help="Compose this auto_capture.variants set (its raw/<variant>/ captures and background_set). "
+        "Defaults to the first variant when the config has any.",
+    )
     p_compose.set_defaults(func=cmd_compose)
 
     p_generate_bgs = sub.add_parser(

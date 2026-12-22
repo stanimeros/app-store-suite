@@ -64,7 +64,8 @@ instead (or `--config`, or nothing when run from inside the Flutter project).
 | --- | --- |
 | `init` | Scaffold config, `l10n.yaml`, `.env.example`, fastlane skeleton, debug router |
 | `setup` | Create missing AVDs, cache device frames, patch fastlane (see [reference](docs/reference.md#fastlane-patches)) |
-| `auto-capture` | Boot each device, open each shot's deep link, screenshot, tear down |
+| `auto-capture` | Each device once: prepare it (permissions, location, status bar), take every variant (e.g. dark/light) and language, wait for each screen to settle, accept Android system dialogs, pause, next device |
+| `ab-test` | App Store A/B test (Product Page Optimization) with another screenshot set as the treatment; `--start` once the version is live |
 | `compose` | Frame + brand raw captures into the real fastlane output paths |
 | `generate-bgs` / `bg-pick` | Generate and pin AI screenshot backgrounds |
 | `store-icon` | 512×512 Play Store icon from `app.icon_source` |
